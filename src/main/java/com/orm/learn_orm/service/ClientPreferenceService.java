@@ -4,7 +4,6 @@ import com.orm.learn_orm.dto.ClientPrefKey;
 import com.orm.learn_orm.dto.ClientPreferenceDTO;
 import com.orm.learn_orm.dto.FundGroupDTO;
 import com.orm.learn_orm.enums.Currency;
-import com.orm.learn_orm.enums.SettlementLevel;
 import com.orm.learn_orm.enums.Status;
 import com.orm.learn_orm.mapper.IClientPrefMapper;
 import com.orm.learn_orm.model.ClientPreference;
@@ -12,7 +11,9 @@ import com.orm.learn_orm.model.FundGroup;
 import com.orm.learn_orm.repo.IClientPreferenceRepo;
 import lombok.AllArgsConstructor;
 import lombok.extern.log4j.Log4j2;
-import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
@@ -27,12 +28,86 @@ import java.util.concurrent.CompletionException;
 
 @Log4j2
 @Service
-@AllArgsConstructor
 public class ClientPreferenceService {
 
     private static final IClientPrefMapper CLIENT_PREF_MAPPER = IClientPrefMapper.INSTANCE;
 
     private final IClientPreferenceRepo clientPreferenceRepo;
+    @Autowired
+    @Lazy
+    private ClientPreferenceService self;
+
+    public ClientPreferenceService(IClientPreferenceRepo clientPreferenceRepo) {
+        this.clientPreferenceRepo = clientPreferenceRepo;
+    }
+
+    @Retryable(
+            retryFor = {ObjectOptimisticLockingFailureException.class},
+            maxAttempts = 3,
+            backoff = @Backoff(delay = 100),
+            listeners = "retryLoggerListener"
+    )
+    public void deactivateClientPreferenceWithRetry() {
+        self.deactivateClientPreference();
+    }
+
+    @Retryable(
+            retryFor = {ObjectOptimisticLockingFailureException.class},
+            maxAttempts = 3,
+            backoff = @Backoff(delay = 100),
+            listeners = "retryLoggerListener"
+    )
+    public void activateClientPreferenceWithRetry() {
+        self.activateClientPreference();
+    }
+
+    @Retryable(
+            retryFor = {ObjectOptimisticLockingFailureException.class},
+            maxAttempts = 3,
+            backoff = @Backoff(delay = 100),
+            listeners = "retryLoggerListener"
+    )
+    public void createClientPreferenceWithRetry(ClientPreferenceDTO dto) {
+        self.createPreference(dto);
+    }
+
+    @Transactional(transactionManager = "ormTransactionManager")
+    public void deactivateClientPreference() {
+        log.info("Attempting to deactivate. Thread: {}", Thread.currentThread().getName());
+        ClientPreference clientPreference = clientPreferenceRepo.findByClientNameAndCurrency("AMIT", Currency.CAD)
+                .orElseThrow(() -> new RuntimeException("Client preference not found."));
+
+        if (clientPreference.getStatus() == Status.ACTIVE) {
+            log.info("Status is ACTIVE. Deactivating... Thread: {}", Thread.currentThread().getName());
+            clientPreference.setStatus(Status.INACTIVE);
+
+            clientPreferenceRepo.save(clientPreference);
+            log.info("Successfully deactivated. Thread: {}", Thread.currentThread().getName());
+        } else {
+
+            log.warn("Client preference is already inactive. No action taken. Thread: {}",
+                    Thread.currentThread().getName());
+        }
+    }
+
+    @Transactional(transactionManager = "ormTransactionManager")
+    public void activateClientPreference() {
+        log.info("Attempting to activate. Thread: {}", Thread.currentThread().getName());
+        ClientPreference clientPreference = clientPreferenceRepo.findByClientNameAndCurrency("AMIT", Currency.CAD)
+                .orElseThrow(() -> new RuntimeException("Client preference not found."));
+
+        if (clientPreference.getStatus() == Status.INACTIVE) {
+            log.info("Status is INACTIVE. Activating... Thread: {}", Thread.currentThread().getName());
+            clientPreference.setStatus(Status.ACTIVE);
+
+            clientPreferenceRepo.save(clientPreference);
+            log.info("Successfully activated. Thread: {}", Thread.currentThread().getName());
+        } else {
+
+            log.warn("Client preference is already active. No action taken. Thread: {}",
+                    Thread.currentThread().getName());
+        }
+    }
 
     @Transactional(transactionManager = "ormTransactionManager")
     public void createPreference(ClientPreferenceDTO dto) {
@@ -115,57 +190,4 @@ public class ClientPreferenceService {
                 .orElseThrow(() -> new RuntimeException("ClientPreference not found"));
         clientPreferenceRepo.delete(clientPreference);
     }
-
-    @Retryable(
-            value = { OptimisticLockingFailureException.class },
-            maxAttempts = 3,
-            backoff = @Backoff(delay = 100)
-    )
-    @Transactional(transactionManager = "ormTransactionManager")
-    public void hitGo() throws Throwable {
-        try {
-
-            CompletableFuture<Void> future1 = CompletableFuture.runAsync(() -> {
-                log.info("Created by thread : " + Thread.currentThread().getName());
-                ClientPreference clientPreference = clientPreferenceRepo.findByClientNameAndCurrency("AMIT", Currency.CAD).get();
-                clientPreference.setClientName("AMIT");
-                clientPreference.setFundMapping(null);
-                clientPreference.setNetting(false);
-                clientPreference.setCurrency(Currency.CAD);
-                clientPreference.setSettlementLevel(SettlementLevel.CLIENT);
-                if (clientPreference.getStatus() == Status.INACTIVE) {
-                    clientPreference.setStatus(Status.ACTIVE);
-                } else {
-                    throw new RuntimeException("Client preference is already inactive. THREAD : "
-                            +Thread.currentThread().getName());
-                }
-                clientPreferenceRepo.save(clientPreference);
-            });
-
-            CompletableFuture<Void> future2 = CompletableFuture.runAsync(() -> {
-                log.info("Created by thread : " + Thread.currentThread().getName());
-                ClientPreference clientPreference = clientPreferenceRepo.findByClientNameAndCurrency("AMIT", Currency.CAD).get();
-                clientPreference.setClientName("AMIT");
-                clientPreference.setFundMapping(null);
-                clientPreference.setNetting(false);
-                clientPreference.setCurrency(Currency.CAD);
-                clientPreference.setSettlementLevel(SettlementLevel.CLIENT);
-                if (clientPreference.getStatus() == Status.INACTIVE) {
-                    clientPreference.setStatus(Status.ACTIVE);
-                } else {
-                    throw new RuntimeException("Client preference is already inactive. THREAD : "
-                            +Thread.currentThread().getName());
-                }
-                clientPreferenceRepo.save(clientPreference);
-            });
-
-            future1.join();
-            future2.join();
-
-        } catch (CompletionException ex) {
-            log.info(ex.getCause().getMessage());
-            throw ex.getCause();
-        }
-    }
-
 }
